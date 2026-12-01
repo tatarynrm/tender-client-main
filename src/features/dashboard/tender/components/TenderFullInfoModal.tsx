@@ -293,7 +293,7 @@ export default function TenderFullInfoModal({
                    { icon: <Paperclip size={16} />, label: "ТРАНСПОРТНІ ДОКУМЕНТИ", value: <Paperclip size={18} className="text-zinc-400 rotate-45" /> },
                    { icon: <Truck size={16} />, label: "ТИП ТРАНСПОРТУ", value: <><span className="mr-auto truncate pr-2">{tender.tender_trailer?.map(t => t.trailer_type_name).join(", ") || "БУДЬ-ЯКИЙ"}</span> <ChevronDown size={14} className="shrink-0" /></>, isInteraction: true },
                    { icon: <Package size={16} />, label: "ТИП ЗАВАНТАЖЕННЯ", value: <><span className="mr-auto">ЗАДНЄ</span> <ChevronDown size={14} className="shrink-0" /></>, isInteraction: true },
-                   { icon: <Truck size={16} />, label: "КІЛЬКІСТЬ АВТО", value: tender.car_count },
+                   { icon: <Truck size={16} />, label: "КІЛЬКІСТЬ АВТО", value: tender.car_count_actual ?? tender.car_count },
                    { icon: <Scale size={16} />, label: "КІЛЬКІСТЬ ПАЛЕТ", value: "33" },
                    { icon: <Box size={16} />, label: "ОБ'ЄМ", value: `${tender.volume} М³` },
                    { icon: <Scale size={16} />, label: "ВАГА", value: `${(tender.weight || 0)/1000} Т.` },

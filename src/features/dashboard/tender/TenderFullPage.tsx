@@ -374,7 +374,7 @@ export default function TenderFullPage({ tenderId }: { tenderId: number }) {
                     tender.tender_trailer?.[0]?.trailer_type_name || "Будь-який"
                   }
                 />
-                <InfoField label="Кількість авто" value={tender.car_count} />
+                <InfoField label="Кількість авто" value={tender.car_count_actual ?? tender.car_count} />
                 <InfoField label="Об'єм" value={`${tender.volume || 0} м³`} />
               </div>
               <div className="space-y-4">
