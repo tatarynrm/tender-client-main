@@ -30,6 +30,8 @@ import {
   Copy,
   Loader2,
   Clock,
+  Plus,
+  Minus,
 } from "lucide-react";
 
 // Тимчасова підказка "клікабельний замовник" — прибрати після 2026-08-13
@@ -90,6 +92,7 @@ import TenderActions from "./TenderActions/TenderActions";
 import { useTenderSetWinner } from "../../hooks/useTenderSetWinner";
 import { useTenderDelWinner } from "../../hooks/useTenderDelWinner";
 import { useTenderRateCancel } from "../../hooks/useTenderRateCancel";
+import { CarCountModal } from "./TenderActions/TenderActionsModals/CarCountModal";
 import { FilesPreviewModal } from "@/shared/ict_components/FilesPreviewModal/FilesPreviewModal";
 import { CustomerStatsDialog } from "./CustomerStatsDialog";
 import { getRegionName, getCountryName } from "@/shared/utils/region.utils";
@@ -124,6 +127,10 @@ export function TenderCardManagers({
   const { mutateAsync: delWinner, isPending: isDelWinner } =
     useTenderDelWinner();
   const { mutateAsync: cancelRate } = useTenderRateCancel();
+  // Модалка зміни кількості авто: null — закрита, інакше початкова дія.
+  const [carModalAction, setCarModalAction] = React.useState<
+    "add" | "cancel" | null
+  >(null);
   const [isRatesOpen, setIsRatesOpen] = React.useState(false);
   const [isFilesModalOpen, setIsFilesModalOpen] = React.useState(false);
   const [isActiveProlongOpen, setIsActiveProlongOpen] = React.useState(false);
@@ -197,6 +204,11 @@ export function TenderCardManagers({
   const currencySymbol = getCurrencySymbol(cargo.valut_name);
   const isActive = cargo.ids_status === "ACTIVE";
   const isPlan = cargo.ids_status === "PLAN";
+  // Кількість авто: менеджер може додати / відняти (мінімум 1).
+  // Кнопки показуємо лише в активних тендерах.
+  // Актуальна кількість — car_count_actual (з урахуванням доданих/знятих авто).
+  const carCount = Number(cargo.car_count_actual ?? cargo.car_count) || 1;
+  const canEditCarCount = cargo.ids_status === "ACTIVE";
 
   const topBids = React.useMemo(() => {
     if (!cargo.rate_company || cargo.rate_company.length === 0) return [];
@@ -572,10 +584,37 @@ export function TenderCardManagers({
             <div className="flex items-center gap-1.5 bg-zinc-100 dark:bg-white/5 px-2 py-0.5 rounded-full">
               <Truck size={13} className="text-zinc-500" />
               <span className="font-black text-zinc-800 dark:text-white text-[11px]">
-                {cargo.car_count || 1}
+                {carCount}
               </span>
               <MyTooltip text="Кількість необхідних автомобілів" size={10} />
             </div>
+            {canEditCarCount && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCarModalAction("cancel");
+                  }}
+                  disabled={carCount <= 1}
+                  title={carCount <= 1 ? "Мінімум 1 авто" : "Відняти авто"}
+                  className="w-6 h-5 flex items-center justify-center rounded-md border border-red-200 dark:border-red-500/30 text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <Minus size={12} strokeWidth={3} />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCarModalAction("add");
+                  }}
+                  title="Додати авто"
+                  className="w-6 h-5 flex items-center justify-center rounded-md border border-emerald-200 dark:border-emerald-500/30 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 disabled:opacity-30 cursor-pointer transition-colors"
+                >
+                  <Plus size={12} strokeWidth={3} />
+                </button>
+              </div>
+            )}
             <span className="font-semibold text-zinc-800 dark:text-white text-[11px]">
               {trailers}
             </span>
@@ -986,6 +1025,14 @@ export function TenderCardManagers({
         <ActiveProlongModal
           tender={cargo}
           onClose={() => setIsActiveProlongOpen(false)}
+        />
+      )}
+
+      {carModalAction && (
+        <CarCountModal
+          tender={cargo}
+          initialAction={carModalAction}
+          onClose={() => setCarModalAction(null)}
         />
       )}
     </div>
