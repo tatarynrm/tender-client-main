@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/shared/providers/AuthCheckProvider";
 import { useRouter } from "next/navigation";
+import api from "@/shared/api/instance.api";
 
 export default function HomePage() {
   const router = useRouter();
@@ -29,52 +30,55 @@ export default function HomePage() {
     }, { threshold: 0.12 });
     revealEls.forEach(el => revealObserver.observe(el));
 
-    // Dynamic stats counter
-    let counted = false;
-    const statNums = document.querySelectorAll('.hstat-num') as NodeListOf<HTMLElement>;
-    const targets = [68, 2130, 200, 600];
-
-    function animateCounter(el: HTMLElement, target: number, duration: number) {
-      const start = performance.now();
-      const update = (now: number) => {
-        const elapsed = now - start;
-        const progress = Math.min(elapsed / duration, 1);
-        const ease = 1 - Math.pow(1 - progress, 3);
-        const current = Math.round(ease * target);
-
-        if (target === 2130) {
-          el.innerHTML = current.toLocaleString('uk');
-        } else {
-          el.innerHTML = current.toString();
-        }
-
-        if (progress < 1) requestAnimationFrame(update);
-      };
-      requestAnimationFrame(update);
-    }
-
-    const counterObserver = new IntersectionObserver((entries) => {
-      entries.forEach(e => {
-        if (e.isIntersecting && !counted) {
-          counted = true;
-          statNums.forEach((el, i) => {
-            el.innerHTML = '0';
-            setTimeout(() => animateCounter(el, targets[i], 1600 + i * 100), i * 100);
-          });
-          counterObserver.disconnect();
-        }
-      });
-    }, { threshold: 0.2 });
-
-    const statsGrid = document.querySelector('.hero-stats-grid');
-    if (statsGrid) counterObserver.observe(statsGrid);
-
     return () => {
       window.removeEventListener("scroll", handleScroll);
       revealObserver.disconnect();
-      counterObserver.disconnect();
     };
   }, []);
+
+  // Актуальні цифри тендерів (публічний ендпоінт, без авторизації).
+  const [tenderStats, setTenderStats] = useState<{
+    active: number;
+    total: number;
+  } | null>(null);
+
+  useEffect(() => {
+    api
+      .get("/tender/public-stats")
+      .then((r) => {
+        const c = r.data?.content ?? r.data;
+        if (c && typeof c.total === "number") setTenderStats(c);
+      })
+      .catch(() => {
+        // Лендінг не повинен ламатися, якщо бекенд недоступний
+      });
+  }, []);
+
+  const fmtNum = (n: number | undefined) =>
+    typeof n === "number" ? n.toLocaleString("uk-UA") : "—";
+
+  const heroStats = [
+    {
+      value: fmtNum(tenderStats?.active),
+      label: "Активних тендерів",
+      sub: "замовлень ICT зараз",
+    },
+    {
+      value: fmtNum(tenderStats?.total),
+      label: "Тендерів всього",
+      sub: "за весь час роботи",
+    },
+    {
+      value: "200+",
+      label: "Компаній-партнерів",
+      sub: "верифікованих перевізників",
+    },
+    {
+      value: "600+",
+      label: "Користувачів",
+      sub: "диспетчерів і менеджерів",
+    },
+  ];
 
   return (
     <div className="landing-body">
@@ -167,43 +171,24 @@ export default function HomePage() {
         </div>
         </div>
 
-        <div className="hero-stats-wrapper  mt-16 px-4 z-10 relative fade-up fade-up-delay-4">
-          <div className="hero-stats-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 bg-white border border-slate-100 rounded-[24px] md:rounded-[32px] shadow-sm overflow-hidden w-full">
-            {/* Stat 1 */}
-            <div className="p-6 md:p-10 border-b sm:border-b lg:border-b-0 sm:border-r border-slate-100 hover:bg-blue-50/10 transition-colors text-left flex flex-col justify-between">
-              <div>
-                <div className="font-inter font-extrabold text-[36px] md:text-[48px] lg:text-[56px] text-[#0a2540] leading-none mb-2">68</div>
-                <div className=" font-sans font-bold text-[14px] md:text-[15px] text-[#0a2540]">Активних тендерів</div>
-                <div className=" font-sans font-normal text-[12px] md:text-[12.5px] text-[#3d6080] ">замовлень ICT зараз</div>
+        <div className="hero-stats-wrapper mt-16 z-10 relative fade-up fade-up-delay-4">
+          <div className="hero-stats-grid bg-white border border-slate-100 rounded-[24px] md:rounded-[32px] shadow-sm overflow-hidden w-full">
+            {heroStats.map((s) => (
+              <div
+                key={s.label}
+                className="hero-stat-cell min-w-0 p-4 sm:p-6 md:p-10 hover:bg-blue-50/10 transition-colors text-left"
+              >
+                <div className="font-inter font-extrabold text-[30px] sm:text-[40px] md:text-[48px] lg:text-[56px] text-[#0a2540] leading-none mb-2 whitespace-nowrap">
+                  {s.value}
+                </div>
+                <div className="font-sans font-bold text-[13px] sm:text-[14px] md:text-[15px] text-[#0a2540] mt-2 leading-tight">
+                  {s.label}
+                </div>
+                <div className="font-sans font-normal text-[11.5px] sm:text-[12px] md:text-[12.5px] text-[#3d6080] mt-1 leading-snug">
+                  {s.sub}
+                </div>
               </div>
-            </div>
-
-            {/* Stat 2 */}
-            <div className=" p-6 md:p-10 border-b sm:border-b lg:border-b-0 lg:border-r border-slate-100 hover:bg-blue-50/10 transition-colors text-left flex flex-col justify-between">
-              <div>
-                <div className=" font-inter font-extrabold text-[36px] md:text-[48px] lg:text-[56px] text-[#0a2540] leading-none mb-2">2 130</div>
-                <div className=" font-sans font-bold text-[14px] md:text-[15px] text-[#0a2540] mt-3">Тендерів всього</div>
-                <div className=" font-sans font-normal text-[12px] md:text-[12.5px] text-[#3d6080] mt-1">за весь час роботи</div>
-              </div>
-            </div>
-
-            {/* Stat 3 */}
-            <div className=" p-6 md:p-10 border-b sm:border-b-0 sm:border-r border-slate-100 hover:bg-blue-50/10 transition-colors text-left flex flex-col justify-between">
-              <div>
-                <div className=" font-inter font-extrabold text-[36px] md:text-[48px] lg:text-[56px] text-[#0a2540] leading-none mb-2">200</div>
-                <div className=" font-sans font-semibold text-[20px] md:text-[15px] text-[#0a2540] mt-3">Компаній - партнерів</div>
-                <div className=" font-sans font-normal text-[12px] md:text-[12.5px] text-[#3d6080] mt-1">верифікованих перевізників</div>
-              </div>
-            </div>
-
-            {/* Stat 4 */}
-            <div className="hstat p-6 md:p-10 hover:bg-blue-50/10 transition-colors text-left flex flex-col justify-between">
-              <div>
-                <div className=" font-sans font-extrabold text-[36px] md:text-[48px] lg:text-[56px] text-[#0a2540] leading-none mb-2">600</div>
-                <div className=" font-sans font-bold text-[14px] md:text-[15px] text-[#0a2540] mt-3">Користувачів</div>
-                <div className=" font-sans font-normal text-[12px] md:text-[12.5px] text-[#3d6080] mt-1">диспетчерів і менеджерів</div>
-              </div>
-            </div>
+            ))}
           </div>
         </div>
       </section>
@@ -2892,5 +2877,63 @@ const landingStyles = `
 
 .landing-body .landing-footer {
   background: #2E2F4A !important;
+}
+
+/* ── HERO STATS: адаптив (останнє правило — перекриває попередні) ── */
+.landing-body .hero-stats-wrapper {
+  max-width: 1200px !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+.landing-body .hero-stats-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  margin-top: 0 !important;
+}
+
+.landing-body .hero-stat-cell {
+  border-right: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.landing-body .hero-stat-cell:last-child {
+  border-right: none;
+}
+
+@media (max-width: 1024px) {
+  .landing-body .hero-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .landing-body .hero-stat-cell {
+    border-right: none;
+    border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  }
+
+  .landing-body .hero-stat-cell:nth-child(odd) {
+    border-right: 1px solid rgba(15, 23, 42, 0.08);
+  }
+
+  .landing-body .hero-stat-cell:nth-last-child(-n + 2) {
+    border-bottom: none;
+  }
+}
+
+/* Планшет/телефон: прибираємо бокові 80px у hero, інакше контент і
+   картка статистики стискаються в смужку посередині екрана. */
+@media (max-width: 1024px) {
+  .landing-body .hero {
+    padding-left: 32px !important;
+    padding-right: 32px !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .landing-body .hero {
+    padding: 110px 16px 40px !important;
+  }
+
+  .landing-body .hero-stats-wrapper {
+    margin-top: 40px !important;
+  }
 }
 `;
