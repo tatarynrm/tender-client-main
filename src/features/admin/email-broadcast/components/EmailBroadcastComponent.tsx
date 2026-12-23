@@ -21,11 +21,45 @@ import {
   Monitor,
   Layout,
   FileText,
+  Send,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useFontSize } from "@/shared/providers/FontSizeProvider";
 import { cn } from "@/shared/utils";
-import RichTextEditor from "./RichTextEditor";
+import RichTextEditor, { InlineImageRef } from "./RichTextEditor";
+
+// ─── Фото всередині листа (inline, cid:) ────────────────────────────────────
+const INLINE_MAX_BYTES = 5 * 1024 * 1024;
+const INLINE_TOTAL_MAX_BYTES = 15 * 1024 * 1024;
+const CID_SRC_RE = /src="cid:([A-Za-z0-9_-]{6,64})"/g;
+
+const extOf = (file: File) => {
+  const fromType = file.type.split("/")[1]?.toLowerCase();
+  if (fromType === "jpeg" || fromType === "jpg") return "jpg";
+  if (fromType === "png" || fromType === "gif" || fromType === "webp") return fromType;
+  return "png";
+};
+
+const newCid = () =>
+  `img${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
+/** cid, на які посилається HTML (src="cid:..." або data-cid="..."). */
+const referencedCids = (html: string) => {
+  const set = new Set<string>();
+  for (const m of html.matchAll(/(?:cid:|data-cid=")([A-Za-z0-9_-]{6,64})/g)) set.add(m[1]);
+  return set;
+};
+
+/** HTML для відправки: у кожного фото з data-cid ставимо src="cid:<cid>". */
+const toSendHtml = (html: string) => {
+  if (typeof window === "undefined" || !html.includes("data-cid")) return html;
+  const doc = new DOMParser().parseFromString(`<div id="r">${html}</div>`, "text/html");
+  const root = doc.getElementById("r")!;
+  root.querySelectorAll("img[data-cid]").forEach((img) => {
+    img.setAttribute("src", `cid:${img.getAttribute("data-cid")}`);
+  });
+  return root.innerHTML;
+};
 
 interface MailingStats {
   total: number;
@@ -68,6 +102,7 @@ interface MailingDetails extends MailingItem {
 }
 
 const templatesList = [
+  { id: "photo", name: "Лише фото (на весь екран)", desc: "Без шапки й відступів — фото на всю ширину листа. Тема йде лише в заголовок", color: "bg-gradient-to-r from-sky-400 to-indigo-500" },
   { id: "adaptive", name: "Автоматичний (Системний)", desc: "Підлаштовується під темну/світлу тему отримувача", color: "bg-gradient-to-r from-slate-200 to-slate-800" },
   { id: "plain", name: "Простий текст", desc: "Стандартне чисте оформлення", color: "bg-slate-500" },
   { id: "corporate", name: "Корпоративний синій", desc: "Преміум дизайн з градієнтною шапкою", color: "bg-blue-600" },
@@ -108,6 +143,12 @@ export default function EmailBroadcastComponent() {
   const [bodyText, setBodyText] = useState("");
   const [templateId, setTemplateId] = useState<string>("plain");
   const [attachments, setAttachments] = useState<File[]>([]);
+  // Нові фото, вставлені в лист у цій сесії (cid → файл) — їх треба вивантажити
+  const [inlineFiles, setInlineFiles] = useState<Record<string, File>>({});
+  // cid → URL для показу (blob:) — і для нових фото, і для вже збережених на сервері
+  const [cidUrls, setCidUrls] = useState<Record<string, string>>({});
+  const requestedCids = React.useRef<Set<string>>(new Set());
+  const [testEmail, setTestEmail] = useState("");
   const [activeTab, setActiveTab] = useState<"edit" | "preview">("edit");
   const [previewDevice, setPreviewDevice] = useState<"desktop" | "mobile">("desktop");
 
@@ -219,6 +260,7 @@ export default function EmailBroadcastComponent() {
         setBodyText(selectedDetails.email_content || "");
         setTemplateId(selectedDetails.template_id || "plain");
         setAttachments([]);
+        setInlineFiles({});
         setActiveTab("edit");
         setInitializedId(selectedDetails.id);
       }
@@ -228,11 +270,109 @@ export default function EmailBroadcastComponent() {
         setBodyText("");
         setTemplateId("plain");
         setAttachments([]);
+        setInlineFiles({});
         setActiveTab("edit");
         setInitializedId(null);
       }
     }
   }, [selectedDetails, initializedId]);
+
+  // ─── Фото в листі ─────────────────────────────────────────────────────────
+
+  // Реєстрація нового фото з редактора
+  const handleImageAdd = (file: File): InlineImageRef | null => {
+    if (!file.type.startsWith("image/")) {
+      toast.error("Можна вставляти лише зображення (PNG, JPG, GIF, WEBP)");
+      return null;
+    }
+    if (file.size > INLINE_MAX_BYTES) {
+      toast.error(`Фото «${file.name}» більше 5 МБ — зменште його розмір`);
+      return null;
+    }
+    const total = Object.values(inlineFiles).reduce((s, f) => s + f.size, 0) + file.size;
+    if (total > INLINE_TOTAL_MAX_BYTES) {
+      toast.error("Сумарний розмір фото в листі більше 15 МБ");
+      return null;
+    }
+    const cid = newCid();
+    const url = URL.createObjectURL(file);
+    setInlineFiles((p) => ({ ...p, [cid]: file }));
+    setCidUrls((p) => ({ ...p, [cid]: url }));
+    return { cid, url };
+  };
+
+  // Підставляє URL для показу замість src="cid:..." (лист зі збереженими фото)
+  const withDisplayUrls = (html: string) =>
+    html.replace(CID_SRC_RE, (m, cid) => (cidUrls[cid] ? `src="${cidUrls[cid]}"` : m));
+
+  // Підвантажуємо з сервера фото, які вже збережені для цієї розсилки
+  useEffect(() => {
+    if (!selectedId) return;
+    const html = `${bodyText} ${selectedDetails?.email_content ?? ""}`;
+    for (const m of html.matchAll(CID_SRC_RE)) {
+      const cid = m[1];
+      const key = `${selectedId}:${cid}`;
+      if (cidUrls[cid] || requestedCids.current.has(key)) continue;
+      requestedCids.current.add(key);
+      api
+        .get(`/admin/mailing/${selectedId}/inline/${cid}`, { responseType: "blob" })
+        .then(({ data }) => {
+          setCidUrls((p) => ({ ...p, [cid]: URL.createObjectURL(data) }));
+        })
+        .catch(() => {
+          // фото не знайдено — лишаємо як є, сервер підкаже при запуску
+        });
+    }
+  }, [bodyText, selectedDetails?.email_content, selectedId, cidUrls]);
+
+  // Щойно фото підвантажилось — показуємо його в редакторі
+  useEffect(() => {
+    setBodyText((prev) => {
+      const next = withDisplayUrls(prev);
+      return next === prev ? prev : next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cidUrls]);
+
+  // Збирає FormData листа: HTML з cid:, нові фото, вкладення
+  const buildEmailFormData = () => {
+    const html = toSendHtml(bodyText);
+    const used = referencedCids(html);
+    const formData = new FormData();
+    formData.append("emailTitle", emailTitle);
+    formData.append("emailContent", html);
+    formData.append("templateId", templateId);
+    attachments.forEach((file) => formData.append("files", file));
+    Object.entries(inlineFiles).forEach(([cid, file]) => {
+      if (used.has(cid)) formData.append("inlineImages", file, `${cid}.${extOf(file)}`);
+    });
+    return formData;
+  };
+
+  const sendTestMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedId) return;
+      if (!emailTitle.trim()) throw new Error("Тема листа обов’язкова");
+      if (!bodyText.trim()) throw new Error("Текст листа обов’язковий");
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testEmail.trim())) {
+        throw new Error("Вкажіть коректний email для тесту");
+      }
+      const formData = buildEmailFormData();
+      formData.append("testEmail", testEmail.trim());
+      const { data } = await api.post(`/admin/mailing/${selectedId}/test`, formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      return data;
+    },
+    onSuccess: (data) => {
+      toast.success(data?.message || "Тестовий лист надіслано");
+      // Фото вже на сервері — повторно вивантажувати не треба
+      setInlineFiles({});
+    },
+    onError: (err: any) => {
+      toast.error(err.response?.data?.message || err.message || "Не вдалося надіслати тест");
+    },
+  });
 
   // Socket Integration for Live Updates
   useEffect(() => {
@@ -333,14 +473,7 @@ export default function EmailBroadcastComponent() {
       if (!emailTitle.trim()) throw new Error("Тема листа обов’язкова");
       if (!bodyText.trim()) throw new Error("Текст листа обов’язковий");
 
-      const formData = new FormData();
-      formData.append("emailTitle", emailTitle);
-      formData.append("emailContent", bodyText);
-      formData.append("templateId", templateId);
-
-      attachments.forEach((file) => {
-        formData.append("files", file);
-      });
+      const formData = buildEmailFormData();
 
       const { data } = await api.post(`/admin/mailing/${selectedId}/start`, formData, {
         headers: { "Content-Type": "multipart/form-data" },
@@ -350,6 +483,7 @@ export default function EmailBroadcastComponent() {
     onSuccess: () => {
       toast.success("Розсилку запущено");
       setAttachments([]);
+      setInlineFiles({});
       setShowConfirmModal(false);
       setConfirmText("");
       queryClient.invalidateQueries({ queryKey: ["mailings-list"] });
@@ -471,6 +605,9 @@ export default function EmailBroadcastComponent() {
     const t = title || "Тема листа";
     const c = content || "Напишіть текст повідомлення...";
     switch (tempId) {
+      // Має збігатися з case 'photo' у server-ai mailing.service.ts
+      case "photo":
+        return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>img{max-width:100%!important;height:auto!important;}</style></head><body style="margin:0;padding:0;background-color:#ffffff;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#ffffff;"><tr><td align="center" style="padding:0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:680px;width:100%;"><tr><td style="padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:15px;line-height:1.6;color:#0f172a;">${c}</td></tr></table></td></tr></table></body></html>`;
       case "adaptive":
         return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><style>:root { color-scheme: light dark; } @media (prefers-color-scheme: dark) { body, .container { background-color: #0f172a !important; color: #f8fafc !important; } .container { border-color: #334155 !important; } h1, h2, p, span, div { color: #f8fafc !important; } hr { border-top-color: #334155 !important; } .footer p { color: #94a3b8 !important; } }</style></head><body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #0f172a; background-color: #f1f5f9; margin: 0; padding: 20px;"><div class="container" style="max-width: 600px; margin: 0 auto; background-color: #ffffff; padding: 25px; border-radius: 12px; border: 1px solid #e2e8f0; line-height: 1.6;"><h2 style="margin-top: 0;">${t}</h2>${c}<hr style="border: 0; border-top: 1px solid #e2e8f0; margin-top: 25px; margin-bottom: 20px;"><div class="footer"><p style="font-size: 11px; color: #64748b; text-align: center; margin: 0;">© ${year} Група компаній ІСТ-Захід. Усі права захищено.</p></div></div></body></html>`;
       case "plain":
@@ -975,7 +1112,7 @@ export default function EmailBroadcastComponent() {
                                 title="Email Live Preview"
                                 srcDoc={compileClientTemplate(
                                   selectedDetails.template_id || "plain",
-                                  selectedDetails.email_content || "",
+                                  withDisplayUrls(selectedDetails.email_content || ""),
                                   selectedDetails.email_title || ""
                                 )}
                                 className="w-full min-h-[350px] bg-white"
@@ -1091,9 +1228,13 @@ export default function EmailBroadcastComponent() {
                         {activeTab === "edit" ? (
                           <div className="space-y-1.5">
                             <label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
-                              Вміст повідомлення (HTML Текст)
+                              Вміст листа — текст, фото, кнопки
                             </label>
-                            <RichTextEditor value={bodyText} onChange={setBodyText} />
+                            <RichTextEditor
+                              value={bodyText}
+                              onChange={setBodyText}
+                              onImageAdd={handleImageAdd}
+                            />
                           </div>
                         ) : (
                           /* Visual Preview Mode */
@@ -1164,6 +1305,41 @@ export default function EmailBroadcastComponent() {
                             Вкладених файлів немає. Файли будуть надіслані кожному отримувачу.
                           </p>
                         )}
+                      </div>
+
+                      {/* Тестовий лист */}
+                      <div className="space-y-2 bg-amber-50/60 dark:bg-amber-500/5 p-4 rounded-2xl border border-amber-100 dark:border-amber-500/10">
+                        <label className="text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
+                          <Send className="w-3.5 h-3.5" /> Тестовий лист перед розсилкою
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="email"
+                            value={testEmail}
+                            onChange={(e) => setTestEmail(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !sendTestMutation.isPending) sendTestMutation.mutate();
+                            }}
+                            placeholder="ваш@email.com"
+                            className="flex-1 px-3 py-2 border border-slate-200 dark:border-white/10 dark:bg-slate-900 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => sendTestMutation.mutate()}
+                            disabled={sendTestMutation.isPending || !testEmail.trim()}
+                            className="flex items-center justify-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold transition-all disabled:opacity-50"
+                          >
+                            {sendTestMutation.isPending ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                            Надіслати тест
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          Прийде один лист з позначкою [ТЕСТ] — так його побачать отримувачі. Розсилка не запускається.
+                        </p>
                       </div>
 
                       <button
